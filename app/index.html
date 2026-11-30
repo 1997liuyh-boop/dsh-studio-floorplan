@@ -1671,6 +1671,7 @@ import {PointerLockControls} from 'three/addons/controls/PointerLockControls.js'
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 import {CSS2DRenderer, CSS2DObject} from 'three/addons/renderers/CSS2DRenderer.js';
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 
 const stage = $('#stage'), host = $('#view3d');
 const OX = 6000, OY = 5300, H = 2.8, FOV = 45;       // 户型中心放在世界原点，层高 2.8 m
@@ -1682,15 +1683,83 @@ let inited = false, active = false, raf = 0, anim = null, fly = null;
 let renderer, labelRenderer, scene, camera, orbit, walkCtl, hemi, sun, ground, glassMat, wallMat, capMat, frameMat;
 let archFloor, archUp, furnG, labelG, lampG, colliders = [], selKey = null, selHelper = null;
 let sigArch = '', sigFurn = '', sigLabels = '', grow = 1, furnGrow = 1;
+// 按需渲染：画面有变化才重绘；阴影只在场景或日照变化时重算
+let dirty = true;
+function invalidate(shadow){ dirty = true; if (shadow && renderer) renderer.shadowMap.needsUpdate = true; }
+
+/* ======================= 合并静态网格 ======================= */
+// 家具和墙体由大量小零件拼成，逐个绘制会产生上千次绘制调用。
+// 这里把同一材质、同样阴影 / 可见性设置的零件烘焙进一个网格；keep 返回 true 的对象（门扇、可点选的地面）保持独立。
+const _inv = new THREE.Matrix4(), _rel = new THREE.Matrix4();
+// 镜像变换会让三角形绕序反转，烘焙后需要把每个三角形的第 2、3 个顶点对调
+function flipWinding(g){
+  for (const a of Object.values(g.attributes)){
+    const n = a.itemSize, arr = a.array;
+    for (let i = 0; i + 2 < a.count; i += 3) for (let k = 0; k < n; k++){ const j1 = (i+1)*n + k, j2 = (i+2)*n + k, t = arr[j1]; arr[j1] = arr[j2]; arr[j2] = t; }
+  }
+}
+// 从非索引几何体中截取 [start, start+count) 顶点，用于把多材质网格按材质拆开
+function sliceGeometry(g, start, count){
+  const out = new THREE.BufferGeometry();
+  for (const [k, a] of Object.entries(g.attributes)) out.setAttribute(k, new THREE.BufferAttribute(a.array.slice(start*a.itemSize, (start + count)*a.itemSize), a.itemSize, a.normalized));
+  return out;
+}
+function mergeStatic(root, keep = () => false){
+  root.updateMatrixWorld(true); _inv.copy(root.matrixWorld).invert();
+  const buckets = new Map(), whole = new Set(), sources = new Set();
+  const put = (o, material, line, g) => {
+    const key = [line, material.uuid, o.castShadow, o.receiveShadow, o.visible, !!o.userData.walkOnly].join('|');
+    if (!buckets.has(key)) buckets.set(key, {o, material, line, list:[], src:new Set()});
+    const b = buckets.get(key); b.list.push(g); b.src.add(o);
+  };
+  root.traverse(o => {
+    if (o === root || !(o.isMesh || o.isLineSegments) || keep(o)) return;
+    for (let p = o.parent; p && p !== root; p = p.parent) if (keep(p)) return;
+    const line = !!o.isLineSegments, attrs = line ? ['position'] : ['position', 'normal', 'uv'], multi = Array.isArray(o.material);
+    if (multi && (line || !o.geometry.groups.length)) return;
+    const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+    Object.keys(g.attributes).forEach(k => { if (!attrs.includes(k)) g.deleteAttribute(k); });
+    g.morphAttributes = {};
+    if (!line){
+      if (!g.attributes.normal) g.computeVertexNormals();
+      if (!g.attributes.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count*2), 2));
+    }
+    _rel.multiplyMatrices(_inv, o.matrixWorld); g.applyMatrix4(_rel);
+    if (!line && _rel.determinant() < 0) flipWinding(g);
+    sources.add(o);
+    if (!multi){ g.clearGroups(); put(o, o.material, line, g); return; }
+    // 多材质（如墙体侧面 / 顶面不同）：按分组拆成单材质片段，再分别归桶
+    whole.add(o);
+    g.groups.forEach(gr => { const m = o.material[gr.materialIndex]; if (m) put(o, m, false, sliceGeometry(g, gr.start, Math.min(gr.count, g.attributes.position.count - gr.start))); });
+    g.dispose();
+  });
+  // 只有单材质网格独占一个桶时才保留原样，其余全部替换为合并结果
+  const merged = new Set();
+  buckets.forEach(b => {
+    const solo = b.list.length < 2 && ![...b.src].some(o => whole.has(o));
+    if (solo){ b.list.forEach(g => g.dispose()); return; }
+    const geo = mergeGeometries(b.list);
+    b.list.forEach(g => g.dispose());
+    if (!geo) return;
+    b.src.forEach(o => merged.add(o));
+    const m = new (b.line ? THREE.LineSegments : THREE.Mesh)(geo, b.material);
+    m.castShadow = b.o.castShadow; m.receiveShadow = b.o.receiveShadow; m.visible = b.o.visible;
+    if (b.o.userData.walkOnly) m.userData.walkOnly = true;
+    root.add(m);
+  });
+  merged.forEach(o => { o.removeFromParent(); o.geometry.dispose(); });
+  return root;
+}
 const doors = [], keys = {};
 
 /* ======================= 初始化 ======================= */
 function init(){
   if (inited) return; inited = true;
   renderer = new THREE.WebGLRenderer({antialias:true, preserveDrawingBuffer:true});
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
   renderer.setSize(SW(), SH());
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = true;
   renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
   host.prepend(renderer.domElement);
   labelRenderer = new CSS2DRenderer();
@@ -1750,6 +1819,7 @@ function init(){
     fdrag.moved = true; cv.style.cursor = 'grabbing';
     [f.cx, f.cy] = snapMove(f, g.x - fdrag.ox, g.y - fdrag.oy);
     furnG.children.find(o => o.userData.fid === f.id)?.position.set(wx(f.cx), 0, wz(f.cy));   // 拖动中只挪模型，松手再整体同步
+    invalidate(true);
   });
   const endF = e => {
     if (!fdrag || e.pointerId !== fdrag.pid) return;
@@ -1772,7 +1842,10 @@ function init(){
     else if (h?.room) window.select({kind:'room', id:h.room});
     else window.select(null);
   });
+  // 任何指针、滚轮、键盘操作都可能改变画面，统一标记重绘
+  ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown', 'keyup'].forEach(t => window.addEventListener(t, () => invalidate(), {passive:true}));
   new ResizeObserver(() => {
+    invalidate();
     renderer.setSize(SW(), SH()); labelRenderer.setSize(SW(), SH());
     camera.aspect = SW()/SH(); camera.updateProjectionMatrix();
   }).observe(stage);
@@ -1847,7 +1920,7 @@ function box(w, h, d, m, x = 0, y = 0, z = 0){
   const o = mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y + h/2, z); return o;
 }
 function rbox(w, h, d, m, x = 0, y = 0, z = 0, r = .04){
-  const o = mesh(new RoundedBoxGeometry(w, h, d, 3, Math.min(r, w/2-.001, h/2-.001, d/2-.001)), m); o.position.set(x, y + h/2, z); return o;
+  const o = mesh(new RoundedBoxGeometry(w, h, d, 2, Math.min(r, w/2-.001, h/2-.001, d/2-.001)), m); o.position.set(x, y + h/2, z); return o;
 }
 function cyl(rt, rb, h, m, x = 0, y = 0, z = 0, seg = 28){
   const o = mesh(new THREE.CylinderGeometry(rt, rb, h, seg), m); o.position.set(x, y + h/2, z); return o;
@@ -2455,7 +2528,7 @@ function buildArch(){
     if (r.at){
       const lamp = new THREE.Mesh(new THREE.CylinderGeometry(.22, .22, .02, 32), new THREE.MeshStandardMaterial({color:'#fff', emissive:'#fff2d6', emissiveIntensity:.3}));
       lamp.position.set(wx(r.at[0]), H - .012, wz(r.at[1])); lamp.visible = top >= H; lampG.add(lamp);
-      const pl = new THREE.PointLight(0xffd9a8, 0, 7, 1.6); pl.position.set(wx(r.at[0]), H - .25, wz(r.at[1])); lampG.add(pl);
+      const pl = new THREE.PointLight(0xffd9a8, 0, 7, 1.6); pl.visible = opt.night; pl.position.set(wx(r.at[0]), H - .25, wz(r.at[1])); lampG.add(pl);
     }
   });
   [...DOORS, ...SLIDES].forEach(d => { const [x0, y0, x1, y1] = d.rect; const s = box(M(x1-x0), .012, M(y1-y0), mat('#d8d0c0', {roughness:.3}), wx((x0+x1)/2), 0, wz((y0+y1)/2)); s.castShadow = false; archFloor.add(s); });
@@ -2499,16 +2572,19 @@ function buildArch(){
       [-1, 1].forEach(e => { const fr = new THREE.Mesh(new THREE.BoxGeometry(.04, ph, .04), frameMat); fr.position.set(v ? x : x + e*pl/2, ph/2, v ? z + e*pl/2 : z); archUp.add(fr); });
     });
   });
-  applyLight(); applyGrow();
+  mergeStatic(archUp, o => o.userData.door || o.userData.room);
+  mergeStatic(archFloor, o => o.userData.room);
+  applyLight(); applyGrow(); invalidate(true);
 }
 
 function buildFurn(){
   clearGroup(furnG);
-  state.furniture.forEach(f => furnG.add(buildFurniture(f)));
-  furnG.visible = opt.furn; selKey = null; applyGrow();
+  state.furniture.forEach(f => furnG.add(mergeStatic(buildFurniture(f))));
+  furnG.visible = opt.furn; selKey = null; applyGrow(); invalidate(true);
 }
 
 function buildLabels(){
+  invalidate();
   labelG.children.slice().forEach(o => { o.element.remove(); labelG.remove(o); });
   ROOMS.filter(r => r.at).forEach(r => {
     const el = document.createElement('div'); el.className = 'rlabel';
@@ -2535,9 +2611,10 @@ function sync(force){
 }
 
 // CSS2DRenderer 只看标签自身的 visible，不继承父级，所以逐个设置
-function showLabels(v){ labelG.visible = v; labelG.children.forEach(o => o.visible = v); }
+function showLabels(v){ invalidate(); labelG.visible = v; labelG.children.forEach(o => o.visible = v); }
 function applyGrow(){
   if (!inited) return;
+  invalidate(true);
   archUp.scale.y = Math.max(grow, .001);
   furnG.scale.y = Math.max(furnGrow, .001);
   lampG.visible = grow > .99;
@@ -2552,7 +2629,8 @@ function applyLight(){
   hemi.intensity = opt.night ? .12 : 1.1;
   scene.background = new THREE.Color(opt.night ? 0x1c2130 : 0xf7f4ee);
   ground.material.color.set(opt.night ? 0x2a2e38 : 0xf2eee7);
-  lampG.children.forEach(o => { if (o.isPointLight) o.intensity = opt.night ? 6 : 0; else o.material.emissiveIntensity = opt.night ? 2 : .3; });
+  invalidate(true);
+  lampG.children.forEach(o => { if (o.isPointLight){ o.intensity = opt.night ? 6 : 0; o.visible = opt.night; } else o.material.emissiveIntensity = opt.night ? 2 : .3; });
   renderer.toneMappingExposure = opt.night ? 1.25 : 1.05;
   envK = opt.night ? .15 : 1; matCache.forEach(m => { if (m.envMap) m.envMapIntensity = m.userData.env*envK; });
   const h = Math.floor(opt.hour), m = Math.round((opt.hour - h)*60);
@@ -2673,7 +2751,7 @@ function groundAt(x, y){
 function updateSel(){
   const key = ui.sel?.kind === 'furn' ? ui.sel.id : '';
   if (key !== selKey){
-    selKey = key;
+    selKey = key; dirty = true;
     if (selHelper){ scene.remove(selHelper); selHelper.geometry.dispose(); selHelper = null; }
     const g = key && furnG.children.find(g => g.userData.fid === key);
     if (g){ selHelper = new THREE.BoxHelper(g, 0xb5653a); scene.add(selHelper); }
@@ -2734,7 +2812,7 @@ function setMode(m){
     orbit.target.set(0, 0, 0); flyTo(isoWhole());
   }
   showLabels(opt.labels && m === 'orbit');
-  archUp.traverse(o => { if (o.userData.walkOnly) o.visible = m === 'walk'; });
+  archUp.traverse(o => { if (o.userData.walkOnly) o.visible = m === 'walk'; }); invalidate();
 }
 function blocked(x, z, r = .22){
   for (const [x0, z0, x1, z1] of colliders) if (x > x0 - r && x < x1 + r && z > z0 - r && z < z1 + r) return true;
@@ -2793,6 +2871,7 @@ function bindUI(){
   document.querySelectorAll('[data-cut]').forEach(b => b.onclick = () => { if (opt.mode === 'walk') return; opt.cut = +b.dataset.cut; syncCutBtns(); sync(); });
   document.querySelectorAll('#toggles3d .btn').forEach(b => b.onclick = () => {
     const k = b.dataset.t; opt[k] = !opt[k]; b.classList.toggle('on', opt[k]);
+    invalidate(true);
     if (k === 'furn'){ furnG.visible = opt.furn; if (!opt.furn && ui.sel?.kind === 'furn') window.select(null); }
     if (k === 'labels') showLabels(opt.labels && opt.mode === 'orbit' && !anim);
     if (k === 'night') applyLight();
@@ -2802,16 +2881,22 @@ function bindUI(){
 
 /* ======================= 主循环 ======================= */
 const clock = new THREE.Clock();
-function startLoop(){ if (!raf){ clock.getDelta(); raf = requestAnimationFrame(loop); } }
+function startLoop(){ dirty = true; if (!raf){ clock.getDelta(); raf = requestAnimationFrame(loop); } }
 function loop(){
   raf = requestAnimationFrame(loop);
   const dt = Math.min(clock.getDelta(), .05), now = performance.now();
-  if (anim){ const t = clamp01((now - anim.t0)/anim.dur); anim.fn(t); if (t >= 1){ const r = anim.res; anim = null; r(); } }
-  else if (fly){ const t = clamp01((now - fly.t0)/fly.dur); camTween(fly.A, fly.B, ease(t)); if (t >= 1) fly = null; }
-  else if (opt.mode === 'orbit') orbit.update();
-  else stepWalk(dt);
-  doors.forEach(d => { const tg = d.open ? d.a1 : d.a0; d.cur += (tg - d.cur) * Math.min(1, dt*6); d.pivot.rotation.y = d.cur; });
+  let moving = false;
+  if (anim){ moving = true; const t = clamp01((now - anim.t0)/anim.dur); anim.fn(t); if (t >= 1){ const r = anim.res; anim = null; r(); } }
+  else if (fly){ moving = true; const t = clamp01((now - fly.t0)/fly.dur); camTween(fly.A, fly.B, ease(t)); if (t >= 1) fly = null; }
+  else if (opt.mode === 'orbit'){ if (orbit.update()) moving = true; }
+  else { moving = true; stepWalk(dt); }
+  doors.forEach(d => {
+    const tg = d.open ? d.a1 : d.a0; if (Math.abs(tg - d.cur) < 1e-4) return;
+    d.cur += (tg - d.cur) * Math.min(1, dt*6); d.pivot.rotation.y = d.cur; invalidate(true);
+  });
   updateSel();
+  if (!moving && !dirty) return;               // 画面没有变化，跳过本帧
+  dirty = false;
   renderer.render(scene, camera);
   labelRenderer.render(scene, camera);
 }
