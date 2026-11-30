@@ -12,6 +12,7 @@
 ## Features
 
 - Edit rooms, walls, windows, doors and furniture in the 2D plan.
+- "File → Clear floor plan" gives a blank canvas; redesign from scratch with the Wall, Room, Door, Window and Erase tools. "Reset to default" restores the sample plan, and everything is undoable.
 - Measure spaces, estimate floor-material cost and inspect the result in 3D bird's-eye or first-person view.
 - Save plans in isolated local storage and export or import JSON backups and PNG images.
 - Bundle Three.js locally, so the published page does not require a CDN or a separate service.
