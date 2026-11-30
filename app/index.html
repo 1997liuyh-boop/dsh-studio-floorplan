@@ -59,6 +59,20 @@ main{position:relative;overflow:hidden;background:var(--paper)}
 #plan .wall{pointer-events:none}
 #plan.tool-wall,#plan.tool-room,#plan.tool-door,#plan.tool-window{cursor:crosshair}
 #plan.tool-erase{cursor:not-allowed}
+#plan.tool-swall,#plan.tool-poly,#plan.tool-calib{cursor:crosshair}
+#plan.tool-movebg{cursor:move}
+#plan.tool-select .wall{pointer-events:all;cursor:pointer}
+#plan.tool-select .wall:hover{opacity:.72}
+.menu.planmenu summary{border:0;background:none;padding:0;border-radius:0;font-size:15px;letter-spacing:.5px;cursor:pointer}
+.menu.planmenu summary:hover b{color:var(--accent)}
+.planmenu .plan-list .pn{font-size:13px;overflow:hidden;text-overflow:ellipsis;max-width:180px}
+.planmenu .menu-pop{left:0;right:auto;min-width:240px}
+.planmenu .plan-list{display:flex;flex-direction:column;max-height:300px;overflow:auto}
+.planmenu .plan-list .btn{display:flex;justify-content:space-between;gap:12px}
+.planmenu .plan-list small{opacity:.6;font-variant-numeric:tabular-nums}
+.planmenu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+.range-row{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);margin:4px 0 2px}
+.range-row input{flex:1;accent-color:var(--accent)}
 #plan.tool-demolish .wall{pointer-events:all;cursor:pointer}
 #plan.tool-demolish .wall:hover{fill:#d9894f}
 #plan.tool-select .room:hover{opacity:.82}
@@ -230,7 +244,7 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
       <button class="btn chip" id="tgLib" data-en="◧ Library">◧ 家具库</button>
       <button class="btn chip" id="tgPanel" data-en="Properties ◨">属性 ◨</button>
     </div>
-    <div class="brand"><b data-en="3BR 2LR 2BA · Interior Design">三室两厅两卫 · 装修设计</b><span id="subtitle">原始户型 1:60 · 尺寸单位 mm</span></div>
+    <div class="brand"><details class="menu planmenu"><summary title="切换 / 管理方案" data-en-title="Switch / manage plans"><b id="planName"></b> ▾</summary><div class="menu-pop" id="planPop"></div></details><span id="subtitle">原始户型 1:60 · 尺寸单位 mm</span></div>
     <div class="grp seg" id="viewSeg" title="切换 2D / 3D (T)" data-en-title="Switch 2D / 3D (T)">
       <span class="pill"></span>
       <button class="btn" data-view="2d" data-en="2D Plan">2D 平面</button>
@@ -242,7 +256,9 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
       <button class="btn" data-tool="demolish" title="拆改非承重墙 (X)" data-en-title="Demolish non-bearing walls (X)" data-en="Demolish">拆改墙体</button>
       <span class="sep"></span>
       <button class="btn" data-tool="wall" title="画墙：拖出一段墙 (W)" data-en-title="Draw wall: drag a segment (W)" data-en="Wall">画墙</button>
+      <button class="btn" data-tool="swall" title="斜墙：任意角度，按 15° 吸附，按住 Shift 自由角度 (L)" data-en-title="Angled wall: any angle, snaps to 15°, hold Shift for free angle (L)" data-en="Angled">斜墙</button>
       <button class="btn" data-tool="room" title="画房间：拖出矩形地面 (G)" data-en-title="Draw room: drag a rectangle (G)" data-en="Room">画房间</button>
+      <button class="btn" data-tool="poly" title="多边形房间：逐点点击，点回起点、双击或回车闭合 (P)" data-en-title="Polygon room: click points; click the first point, double-click or press Enter to close (P)" data-en="Polygon">多边形</button>
       <button class="btn" data-tool="door" title="放门：点击墙体 (D)" data-en-title="Place door: click a wall (D)" data-en="Door">放门</button>
       <button class="btn" data-tool="window" title="放窗：点击墙体 (N)" data-en-title="Place window: click a wall (N)" data-en="Window">放窗</button>
       <button class="btn" data-tool="erase" title="擦除墙体、门窗、房间 (E)" data-en-title="Erase walls, openings, rooms (E)" data-en="Erase">擦除</button>
@@ -297,10 +313,12 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
         <button class="btn" id="exportPng" data-en="Export image">导出图片</button>
         <button class="btn" id="exportJson" data-en="Export plan JSON">导出方案 JSON</button>
         <button class="btn" id="importJson" data-en="Import plan">导入方案</button>
+        <button class="btn" id="importBg" data-en="Import plan image (trace)">导入户型图（描图）</button>
         <button class="btn danger" id="clearPlan" data-en="Clear floor plan">清空户型</button>
         <button class="btn danger" id="reset" data-en="Reset to default">重置为默认方案</button>
       </div></details>
     <input type="file" id="fileIn" accept=".json,application/json" hidden>
+    <input type="file" id="bgIn" accept="image/*" hidden>
   </header>
 
   <aside class="lib">
@@ -315,6 +333,7 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
     <svg id="plan" class="tool-select" font-family="-apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
       <defs id="defs"></defs>
       <g id="gGrid"></g>
+      <g id="gUnder" pointer-events="none"><image id="underImg" preserveAspectRatio="none" style="display:none"/></g>
       <g id="gRooms"></g>
       <g id="gFurn"></g>
       <g id="gWalls"></g>
@@ -549,23 +568,40 @@ function defaultFurniture(){ return [
 // 门窗洞口上方的过梁：[洞口, 过梁底高度 m]
 const LINTELS = [[[10270,800,10510,2600], 2.4], [[10270,4260,10510,5740], 2.4]];
 // 示例户型快照；自定义户型存在 state.plan 里，为 null 时使用示例户型
-const DEFAULT_PLAN = JSON.parse(JSON.stringify({walls:WALLS, wins:WINS, doors:DOORS, slides:SLIDES, rooms:ROOMS, lintels:LINTELS}));
-const PLAN_KEYS = ['walls','wins','doors','slides','rooms','lintels'];
-const blankPlan = () => ({walls:[], wins:[], doors:[], slides:[], rooms:[], lintels:[]});
+// 斜墙：[起点 x, 起点 y, 终点 x, 终点 y, 厚度]，示例户型没有斜墙
+const SWALLS = [];
+const DEFAULT_PLAN = JSON.parse(JSON.stringify({walls:WALLS, wins:WINS, doors:DOORS, slides:SLIDES, rooms:ROOMS, lintels:LINTELS, swalls:SWALLS}));
+const PLAN_KEYS = ['walls','wins','doors','slides','rooms','lintels','swalls'];
+const blankPlan = () => ({walls:[], wins:[], doors:[], slides:[], rooms:[], lintels:[], swalls:[]});
 // 把当前方案的户型数据原地写回 WALLS / WINS / DOORS / SLIDES / ROOMS / LINTELS，其余渲染代码无需感知
 function applyPlan(){
   const p = state.plan || DEFAULT_PLAN;
-  [[WALLS,'walls'],[WINS,'wins'],[DOORS,'doors'],[SLIDES,'slides'],[ROOMS,'rooms'],[LINTELS,'lintels']].forEach(([arr, k]) => arr.splice(0, arr.length, ...p[k]));
+  [[WALLS,'walls'],[WINS,'wins'],[DOORS,'doors'],[SLIDES,'slides'],[ROOMS,'rooms'],[LINTELS,'lintels'],[SWALLS,'swalls']].forEach(([arr, k]) => arr.splice(0, arr.length, ...p[k]));
 }
 
 function defaultState(){
-  const rooms = {}; ROOMS.forEach(r => rooms[r.id] = {name:r.name, mat:r.mat});
+  // 必须用示例户型快照：ROOMS 会被 applyPlan 原地替换成当前方案的房间
+  const rooms = {}; DEFAULT_PLAN.rooms.forEach(r => rooms[r.id] = {name:r.name, mat:r.mat});
   return {furniture:defaultFurniture(), rooms, demolished:[], measures:[], plan:null};
 }
 
-const STORE = 'huxing-design-v1';
+const STORE = 'huxing-design-v1';                // 旧版单方案存储，仅用于迁移
+const PLANS = 'huxing-plans';                    // 方案列表：{current, list:[{id, name, updated}]}
+const planKey = id => 'huxing-plan-' + id;
+const underKey = id => 'huxing-underlay-' + id;
+const newPlanId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+let plans = (() => { try { const p = JSON.parse(localStorage.getItem(PLANS)); if (p && Array.isArray(p.list) && p.list.length) return p; } catch(e) {} return null; })();
+if (!plans){
+  // 首次使用多方案：把旧版唯一的方案迁移为第一个方案
+  const id = newPlanId();
+  plans = {current:id, list:[{id, name:tr('我的方案', 'My plan'), updated:Date.now()}]};
+  try { const old = localStorage.getItem(STORE); if (old) localStorage.setItem(planKey(id), old); localStorage.setItem(PLANS, JSON.stringify(plans)); } catch(e) {}
+}
+const curPlan = () => plans.list.find(p => p.id === plans.current) || plans.list[0];
+plans.current = curPlan().id;
+function savePlans(){ try { localStorage.setItem(PLANS, JSON.stringify(plans)); } catch(e) {} }
 function load(){
-  try { const s = JSON.parse(localStorage.getItem(STORE)); if (s && Array.isArray(s.furniture)) return fixState(s); } catch(e) {}
+  try { const s = JSON.parse(localStorage.getItem(planKey(curPlan().id))); if (s && Array.isArray(s.furniture)) return fixState(s); } catch(e) {}
   return null;
 }
 function fixState(s){
@@ -588,18 +624,28 @@ const svg = $('#plan');
 /* ======================= 状态 / 历史 / 存储 ======================= */
 let state = load() || defaultState();
 applyPlan();
-const ui = {tool:'select', sel:null, mA:null, mCur:null,
+const ui = {tool:'select', sel:null, mA:null, mCur:null, poly:[], pCur:null,
   layers:{dims:true, labels:true, furn:true, grid:false, bearing:false, wallSnap:true}};
 let view = {x0:0, y0:0, s:.06};
 const undoStack = [], redoStack = [];
 
-function save(){ try { localStorage.setItem(STORE, JSON.stringify(state)); } catch(e) {} }
+let quotaWarned = false;
+function save(){
+  try { localStorage.setItem(planKey(curPlan().id), JSON.stringify(state)); curPlan().updated = Date.now(); savePlans(); }
+  catch(e){ if (!quotaWarned){ quotaWarned = true; toast(tr('浏览器存储空间已满，方案没有保存：请删除不用的方案或底图', 'Browser storage is full — the plan was not saved. Delete unused plans or underlays'), 4000); } }
+}
 const snap = () => JSON.stringify(state);
 function commit(before){ undoStack.push(before); if (undoStack.length > 150) undoStack.shift(); redoStack.length = 0; save(); }
 function mutate(fn){ const b = snap(); fn(); commit(b); renderAll(); }
 function undo(){ if (!undoStack.length) return toast(tr('没有可撤销的操作', 'Nothing to undo')); redoStack.push(snap()); state = JSON.parse(undoStack.pop()); validateSel(); save(); renderAll(); }
 function redo(){ if (!redoStack.length) return; undoStack.push(snap()); state = JSON.parse(redoStack.pop()); validateSel(); save(); renderAll(); }
-function validateSel(){ if (ui.sel?.kind==='furn' && !getF(ui.sel.id)) ui.sel = null; }
+function validateSel(){
+  const P = state.plan || DEFAULT_PLAN, n = ui.sel ? +String(ui.sel.id).slice(1) : -1;
+  if (ui.sel?.kind==='furn' && !getF(ui.sel.id)) ui.sel = null;
+  else if (ui.sel?.kind==='wall' && !(n < P.walls.length)) ui.sel = null;
+  else if (ui.sel?.kind==='swall' && !(n < P.swalls.length)) ui.sel = null;
+  else if (ui.sel?.kind==='room' && !P.rooms.some(r => r.id === ui.sel.id)) ui.sel = null;
+}
 const getF = id => state.furniture.find(f => f.id === id);
 
 /* ======================= 几何工具 ======================= */
@@ -775,7 +821,7 @@ function renderWalls(){
     let ex = k==='low' ? 'stroke="#8f897d" stroke-width="1" vector-effect="non-scaling-stroke"' : '';
     if (dem){ fill = 'rgba(198,91,58,.12)'; ex = 'stroke="#c65b3a" stroke-width="1.2" stroke-dasharray="5 3" vector-effect="non-scaling-stroke"'; }
     return `<rect class="wall" data-wall="${id}" x="${x0}" y="${y0}" width="${x1-x0}" height="${y1-y0}" fill="${fill}" ${ex}/>`;
-  }).join('');
+  }).join('') + SWALLS.map((w, i) => `<polygon class="wall" data-swall="s${i}" points="${swallPoly(w).map(p => p.join(',')).join(' ')}" fill="#a7a195"/>`).join('');
 }
 
 function renderOpenings(){
@@ -829,7 +875,19 @@ function renderDims(){
     return s;
   };
   const g = $('#gDims');
-  if (state.plan){ g.innerHTML = ''; return; }          // 自定义户型没有预置的尺寸链
+  if (state.plan){                                       // 自定义户型：按墙体轴线自动生成尺寸链
+    const pts = [...WALLS, ...SWALLS].flatMap(w => [[w[0], w[1]], [w[2], w[3]]]);
+    if (!pts.length){ g.innerHTML = ''; return; }
+    const x0 = Math.min(...pts.map(p => p[0])), y0 = Math.min(...pts.map(p => p[1])), x1 = Math.max(...pts.map(p => p[0])), y1 = Math.max(...pts.map(p => p[1]));
+    const uniq = a => a.map(v => Math.round(v)).sort((p, q) => p - q).filter((v, i, s) => !i || v - s[i-1] > 50);
+    const xs = uniq(WALLS.filter(w => w[3]-w[1] > w[2]-w[0]).map(w => (w[0]+w[2])/2)), ys = uniq(WALLS.filter(w => w[2]-w[0] >= w[3]-w[1]).map(w => (w[1]+w[3])/2));
+    const segs = a => a.slice(1).map((v, i) => v - a[i]);
+    // 总尺寸不足 1 米时（例如只画了一面墙）不标，避免把墙厚当成总长
+    g.innerHTML = (xs.length > 1 ? chain(true, y0 - 600, xs[0], segs(xs)) : '') + (x1 - x0 > 1000 ? chain(true, y0 - 1100, x0, [Math.round(x1 - x0)]) : '')
+      + (ys.length > 1 ? chain(false, x0 - 650, ys[0], segs(ys)) : '') + (y1 - y0 > 1000 ? chain(false, x0 - 1150, y0, [Math.round(y1 - y0)]) : '');
+    g.setAttribute('display', ui.layers.dims ? 'inline' : 'none');
+    return;
+  }
   g.innerHTML =
     chain(true,-750,0,[1580,240,2760,240,1540,240,3670]) + chain(true,-1250,0,[10270]) +
     chain(true,11350,0,[2180,240,2160,240,5450,240,1340]) + chain(true,11850,0,[11850]) +
@@ -882,12 +940,17 @@ function renderSel(){
   } else if (ui.sel?.kind === 'room'){
     const r = ROOMS.find(r => r.id === ui.sel.id);
     s += `<polygon points="${r.poly.map(p=>p.join(',')).join(' ')}" fill="rgba(181,101,58,.08)" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke" pointer-events="none"/>`;
+  } else if (selWall()){
+    const w = selWall(), sl = ui.sel.kind === 'swall', poly = sl ? swallPoly(w) : rectPoly(w);
+    const cx = poly.reduce((a, p) => a + p[0], 0)/4, cy = poly.reduce((a, p) => a + p[1], 0)/4;
+    s += `<polygon points="${poly.map(p => p.join(',')).join(' ')}" fill="rgba(181,101,58,.28)" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke" pointer-events="none"/>
+      <text x="${cx}" y="${cy - 14*k}" font-size="${12*k}" text-anchor="middle" fill="#b5653a" font-weight="600" stroke="#fff" stroke-width="${3.5*k}" paint-order="stroke" pointer-events="none">${wallLen(w, sl)} mm</text>`;
   }
   $('#gSel').innerHTML = s;
 }
 
 function renderAll(){
-  applyPlan(); renderOpenings(); renderDims(); renderGrid(); renderRooms(); renderFurn(); renderWalls(); renderLabels(); renderMeasure(); renderSel(); renderPanel(); updateHeader();
+  applyPlan(); validateSel(); renderOpenings(); renderDims(); renderGrid(); renderRooms(); renderFurn(); renderWalls(); renderLabels(); renderMeasure(); renderSel(); renderPanel(); updateHeader();
   window.View3D?.sync();
 }
 
@@ -902,11 +965,15 @@ function updateHeader(){
 /* ======================= 右侧面板 ======================= */
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
-function renderPanel(){
+// 面板重绘会移除正在编辑的输入框，失焦时浏览器可能再触发一次 change，这里防止重入
+let panelBusy = false;
+function renderPanel(){ if (panelBusy) return; panelBusy = true; try { renderPanelNow(); } finally { panelBusy = false; } }
+function renderPanelNow(){
   renderFab();
   const p = $('#panel');
   if (ui.sel?.kind === 'furn'){ const f = getF(ui.sel.id); if (f){ p.innerHTML = furnPanel(f); bindFurnPanel(f); return; } }
   if (ui.sel?.kind === 'room'){ p.innerHTML = roomPanel(ROOMS.find(r => r.id === ui.sel.id)); bindRoomPanel(); return; }
+  if (selWall()){ p.innerHTML = wallPanel(); bindWallPanel(); return; }
   p.innerHTML = overviewPanel(); bindOverview();
 }
 
@@ -938,6 +1005,13 @@ function overviewPanel(){
     <div class="actions"><button class="btn" id="clearMeasure">${tr('清除测量','Clear measures')} (${state.measures.length})</button>
       <button class="btn danger" id="clearFurn">${tr('清空布置','Clear layout')}</button>
       <button class="btn danger" id="clearPlanBtn">${tr('清空户型','Clear plan')}</button></div></section>
+  <section><h3>${tr('户型底图','Plan underlay')} <small>${tr('导入户型图照着描','Import a plan image to trace')}</small></h3>
+    ${under ? `<div class="range-row">${tr('透明度','Opacity')}<input type="range" id="bgOp" min="0.1" max="1" step="0.05" value="${under.op}"></div>
+      <div class="actions"><button class="btn" id="bgShow">${under.show ? tr('隐藏底图','Hide') : tr('显示底图','Show')}</button><button class="btn" id="bgCal">${tr('校准比例','Calibrate scale')}</button>
+        <button class="btn" id="bgMove">${tr('移动底图','Move')}</button><button class="btn" id="bgImp">${tr('替换图片','Replace')}</button><button class="btn danger" id="bgDel">${tr('删除底图','Remove')}</button></div>
+      <div class="muted" style="font-size:11px;margin-top:4px">${tr(`底图当前宽 ${under.w} mm · 底图不进撤销记录，也不随 JSON 导出`, `Underlay width ${under.w} mm · not part of undo or JSON export`)}</div>`
+    : `<div class="actions"><button class="btn" id="bgImp">${tr('导入户型图','Import plan image')}</button></div>
+      <div class="muted" style="font-size:11px;margin-top:4px">${tr('支持 JPG / PNG，导入后点两点校准比例，再用画墙工具描出墙体', 'JPG / PNG. After importing, calibrate with two points, then trace walls')}</div>`}</section>
   ${state.plan ? `<section><h3>${tr('自定义户型','Custom plan')}</h3><div class="muted" style="font-size:12px;line-height:1.7">${tr('依次使用工具栏「画墙 → 画房间 → 放门 / 放窗」搭出户型，再从左侧家具库布置家具；「擦除」可删墙、门窗和房间；「文件 → 重置为默认方案」可回到示例户型。', 'Use Wall → Room → Door / Window in the toolbar to build the plan, then furnish from the library. Erase removes walls, openings and rooms; File → Reset to default restores the sample plan.')}</div></section>` : ''}
   ${COARSE ? tr(`<section><h3>触屏操作</h3><div class="kbd">
     <kbd>单指拖动</kbd><span>空白处平移画面</span><kbd>双指</kbd><span>捏合缩放、拖动平移</span>
@@ -969,17 +1043,26 @@ function bindOverview(){
   $('#clearMeasure').onclick = () => state.measures.length && mutate(() => state.measures = []);
   $('#clearFurn').onclick = clearLayout;
   $('#clearPlanBtn').onclick = clearPlan;
+  const on = (sel, fn, ev = 'onclick') => { const el = $(sel); if (el) el[ev] = fn; };
+  on('#bgImp', () => $('#bgIn').click());
+  on('#bgOp', e => { under.op = +e.target.value; renderUnder(); }, 'oninput');
+  on('#bgOp', () => saveUnderlay(), 'onchange');
+  on('#bgShow', () => { under.show = !under.show; saveUnderlay(); renderUnder(); renderPanel(); });
+  on('#bgCal', () => { if (!under.show){ under.show = true; saveUnderlay(); renderUnder(); } setTool('calib'); });
+  on('#bgMove', () => { if (!under.show){ under.show = true; saveUnderlay(); renderUnder(); } setTool('movebg'); });
+  on('#bgDel', () => { if (!confirm(tr('删除当前方案的户型底图？', 'Remove the underlay of this plan?'))) return; under = null; saveUnderlay(); renderUnder(); if (['calib','movebg'].includes(ui.tool)) setTool('select'); renderPanel(); });
 }
 
 // 底部浮动工具条：触屏没有键盘，旋转 / 复制 / 删除都放在这里
 function renderFab(){
-  const fab = $('#fab'), f = ui.sel?.kind === 'furn' && getF(ui.sel.id), r = ui.sel?.kind === 'room' && ROOMS.find(r => r.id === ui.sel.id);
-  if (!f && !r){ fab.classList.remove('show'); return; }
+  const fab = $('#fab'), f = ui.sel?.kind === 'furn' && getF(ui.sel.id), r = ui.sel?.kind === 'room' && ROOMS.find(r => r.id === ui.sel.id), w = selWall();
+  if (!f && !r && !w){ fab.classList.remove('show'); return; }
   fab.innerHTML = f
     ? `<span class="name">${esc(nm(f.name))}</span><button class="btn" data-a="rotL">↺</button><button class="btn" data-a="rotR">↻ ${tr('旋转','Rotate')}</button>
        <button class="btn" data-a="dup">${tr('复制','Duplicate')}</button><button class="btn danger" data-a="del">${tr('删除','Delete')}</button><span class="sep"></span>
        <button class="btn narrow-only" data-a="prop">${tr('属性','Properties')}</button><button class="btn" data-a="done">${tr('完成','Done')}</button>`
-    : `<span class="name">${esc(nm(state.rooms[r.id].name))}</span><button class="btn narrow-only" data-a="prop">${tr('地面 / 属性','Floor / Properties')}</button><button class="btn" data-a="done">${tr('完成','Done')}</button>`;
+    : r ? `<span class="name">${esc(nm(state.rooms[r.id].name))}</span><button class="btn narrow-only" data-a="prop">${tr('地面 / 属性','Floor / Properties')}</button><button class="btn" data-a="done">${tr('完成','Done')}</button>`
+    : `<span class="name">${tr('墙体','Wall')} ${wallLen(w, ui.sel.kind === 'swall')} mm</span><button class="btn danger" data-a="del">${tr('删除','Delete')}</button><button class="btn narrow-only" data-a="prop">${tr('尺寸 / 属性','Size / Properties')}</button><button class="btn" data-a="done">${tr('完成','Done')}</button>`;
   fab.classList.add('show');
   fab.querySelectorAll('[data-a]').forEach(b => b.onclick = () => ({
     rotL:() => rotateSel(-90), rotR:() => rotateSel(90), dup:duplicateSel, del:deleteSel,
@@ -1034,6 +1117,9 @@ function roomPanel(r){
       <div><small>${tr('周长','Perimeter')}</small><span class="big">${fmt(perim(r.poly),1)}</span> m</div>
       <div><small>${tr('开间','Width')}</small><span class="big">${x1-x0}</span> mm</div>
       <div><small>${tr('进深','Depth')}</small><span class="big">${y1-y0}</span> mm</div></div>
+    ${isRectPoly(r.poly) ? `<div class="form" style="margin:8px 0 4px"><label>${tr('改开间','Set width')} (mm)<input type="number" id="rW" value="${x1-x0}" min="500" step="10"></label><label>${tr('改进深','Set depth')} (mm)<input type="number" id="rD" value="${y1-y0}" min="500" step="10"></label></div>
+      <div class="muted" style="font-size:11px;margin-bottom:6px">${tr('改尺寸时左上角不动；墙体不会跟着移动','Resizing keeps the top-left corner; walls are not moved')}</div>`
+    : `<div class="muted" style="font-size:11px;margin:6px 0">${tr(`多边形房间 · ${r.poly.length} 个顶点`, `Polygon room · ${r.poly.length} vertices`)}</div>`}
     <div class="muted">${tr(`墙面面积（层高 2.8m，未扣门窗）约 ${fmt(perim(r.poly)*2.8,1)} m²`, `Wall area (2.8m ceiling, openings not deducted) ≈ ${fmt(perim(r.poly)*2.8,1)} m²`)}</div></section>
   <section><h3>${tr('地面材料','Flooring')}</h3><div class="mats">${mats}</div>
     <div class="total"><span>${tr('材料估价','Estimated cost')}</span><b>¥${Math.round(a*MATS[st.mat].price*1.05).toLocaleString()}</b></div></section>
@@ -1045,6 +1131,12 @@ function bindRoomPanel(){
   const id = ui.sel.id;
   $('#rName').onchange = e => mutate(() => state.rooms[id].name = e.target.value.trim() || state.rooms[id].name);
   document.querySelectorAll('#panel [data-mat]').forEach(b => b.onclick = () => mutate(() => state.rooms[id].mat = b.dataset.mat));
+  const resize = () => {
+    const w = Math.round(+$('#rW').value), d = Math.round(+$('#rD').value);
+    if (!(w >= 500 && d >= 500)) return renderPanel();
+    mutate(() => { ensurePlan(); const r = state.plan.rooms.find(r => r.id === id), [x0, y0] = bbox(r.poly); r.poly = R(x0, y0, x0 + w, y0 + d); r.at = [Math.round(x0 + w/2), Math.round(y0 + d/2)]; });
+  };
+  if ($('#rW')){ $('#rW').onchange = resize; $('#rD').onchange = resize; }
   document.querySelectorAll('#panel tr[data-fid]').forEach(tr => tr.onclick = () => select({kind:'furn', id:tr.dataset.fid}));
   $('#back').onclick = () => select(null);
 }
@@ -1087,7 +1179,14 @@ function bindFurnPanel(f){
 /* ======================= 操作 ======================= */
 function select(sel){ ui.sel = sel; renderSel(); renderPanel(); }
 function rotateSel(d){ if (ui.sel?.kind==='furn') mutate(() => { const f = getF(ui.sel.id); f.rot = norm(f.rot + d); }); }
-function deleteSel(){ if (ui.sel?.kind==='furn'){ const id = ui.sel.id; ui.sel = null; mutate(() => state.furniture = state.furniture.filter(f => f.id !== id)); } }
+function deleteSel(){
+  if (ui.sel?.kind==='furn'){ const id = ui.sel.id; ui.sel = null; mutate(() => state.furniture = state.furniture.filter(f => f.id !== id)); }
+  else if (ui.sel?.kind==='wall' || ui.sel?.kind==='swall'){
+    const i = +ui.sel.id.slice(1), sl = ui.sel.kind === 'swall'; ui.sel = null;
+    mutate(() => { ensurePlan(); if (sl) state.plan.swalls.splice(i, 1); else { state.plan.walls.splice(i, 1); remapDemolished(i, 0); } });
+    toast(tr('已删除墙体，可点「撤销」恢复', 'Wall deleted — Undo to restore'));
+  }
+}
 function duplicateSel(){
   if (ui.sel?.kind !== 'furn') return;
   const f = getF(ui.sel.id), n = {...f, id:uid(), cx:f.cx+200, cy:f.cy+200};
@@ -1132,15 +1231,45 @@ const inPoly = (p, poly) => { let c = false; for (let i = 0, j = poly.length-1; 
 function remapDemolished(wi, pieces){ state.demolished = state.demolished.filter(id => id !== 'w'+wi).map(id => { const n = +id.slice(1); return n > wi ? 'w'+(n+pieces-1) : id; }); }
 // 绘制吸附：10mm 网格；画墙吸附到已有墙的中线与端点，画房间吸附到墙面（边线）
 function snapDraw(p){
+  if (ui.tool === 'calib') return {x:Math.round(p.x), y:Math.round(p.y)};      // 校准底图时按原样取点
   let x = Math.round(p.x/10)*10, y = Math.round(p.y/10)*10;
   const tol = 8/view.s, h = WALL_T/2; let bx = tol, by = tol;
-  const wall = ui.tool === 'wall';
+  const wall = ui.tool === 'wall' || ui.tool === 'swall';
   for (const r of WALLS){
     const xs = wall ? [(r[0]+r[2])/2, r[0]+h, r[2]-h] : [r[0], r[2]], ys = wall ? [(r[1]+r[3])/2, r[1]+h, r[3]-h] : [r[1], r[3]];
     for (const ex of xs) if (Math.abs(ex-p.x) < bx){ bx = Math.abs(ex-p.x); x = Math.round(ex); }
     for (const ey of ys) if (Math.abs(ey-p.y) < by){ by = Math.abs(ey-p.y); y = Math.round(ey); }
   }
+  // 斜墙端点与多边形房间顶点：靠近时整点吸附
+  const ends = [...SWALLS.flatMap(s => [[s[0], s[1]], [s[2], s[3]]]), ...(ui.tool === 'poly' ? ROOMS.flatMap(r => r.poly) : [])];
+  let bd = tol*1.5;
+  for (const [ex, ey] of ends){ const d = Math.hypot(ex-p.x, ey-p.y); if (d < bd){ bd = d; x = Math.round(ex); y = Math.round(ey); } }
   return {x, y};
+}
+// 斜墙四个角点
+function swallPoly([ax, ay, bx, by, t]){
+  const L = Math.hypot(bx-ax, by-ay) || 1, nx = -(by-ay)/L*t/2, ny = (bx-ax)/L*t/2;
+  return [[ax+nx, ay+ny], [bx+nx, by+ny], [bx-nx, by-ny], [ax-nx, ay-ny]];
+}
+const rectPoly = r => [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]];
+const isRectPoly = p => p.length === 4 && p.every((q, i) => { const n = p[(i+1)%4]; return q[0] === n[0] || q[1] === n[1]; });
+const selWall = () => ui.sel?.kind === 'wall' ? WALLS[+ui.sel.id.slice(1)] : ui.sel?.kind === 'swall' ? SWALLS[+ui.sel.id.slice(1)] : null;
+const wallLen = (w, slant) => slant ? Math.round(Math.hypot(w[2]-w[0], w[3]-w[1])) : Math.max(w[2]-w[0], w[3]-w[1]);
+function segDist(p, [ax, ay, bx, by]){
+  const dx = bx-ax, dy = by-ay, L2 = dx*dx + dy*dy, t = L2 ? Math.max(0, Math.min(1, ((p.x-ax)*dx + (p.y-ay)*dy)/L2)) : 0;
+  return Math.hypot(p.x - (ax + t*dx), p.y - (ay + t*dy));
+}
+// 多边形质心（用作房间名称位置）
+function centroid(poly){
+  let A = 0, cx = 0, cy = 0;
+  poly.forEach((p, i) => { const q = poly[(i+1)%poly.length], c = p[0]*q[1] - q[0]*p[1]; A += c; cx += (p[0]+q[0])*c; cy += (p[1]+q[1])*c; });
+  if (Math.abs(A) < 1e-6) return [poly[0][0], poly[0][1]];
+  return [Math.round(cx/(3*A)), Math.round(cy/(3*A))];
+}
+// 斜墙终点：长度取整 10mm，角度按 15° 吸附
+function swallEnd(a, b){
+  const L = Math.round(Math.hypot(b.x-a.x, b.y-a.y)/10)*10, ang = Math.round(Math.atan2(b.y-a.y, b.x-a.x)/(Math.PI/12))*(Math.PI/12);
+  return {x:Math.round(a.x + Math.cos(ang)*L), y:Math.round(a.y + Math.sin(ang)*L)};
 }
 // 由起止点算出墙的矩形（横竖取较长方向，墙中线对齐起止点）
 function wallRectOf(a, b){
@@ -1158,10 +1287,47 @@ function renderDraft(){
     s += `<rect x="${r[0]}" y="${r[1]}" width="${r[2]-r[0]}" height="${r[3]-r[1]}" ${S}/>
       <text x="${at[0]}" y="${at[1]}" font-size="${12*k}" text-anchor="middle" fill="#2f5d62" font-weight="600" stroke="#fff" stroke-width="${3.5*k}" paint-order="stroke">${label}</text>`;
   }
+  const DS = 'fill="rgba(47,93,98,.18)" stroke="#2f5d62" stroke-width="1.5" stroke-dasharray="6 4" vector-effect="non-scaling-stroke"';
+  const label = (t, x, y) => `<text x="${x}" y="${y}" font-size="${12*k}" text-anchor="middle" fill="#2f5d62" font-weight="600" stroke="#fff" stroke-width="${3.5*k}" paint-order="stroke">${t}</text>`;
+  const pts = ps => ps.map(p => p.join(',')).join(' ');
+  if (a && b && ui.tool === 'swall'){
+    const e = ui.shift ? b : swallEnd(a, b), L = Math.round(Math.hypot(e.x-a.x, e.y-a.y)), ang = Math.round(Math.atan2(e.y-a.y, e.x-a.x)*180/Math.PI);
+    s += `<polygon points="${pts(swallPoly([a.x, a.y, e.x, e.y, WALL_T]))}" ${DS}/>` + label(`${L} mm · ${ang}°`, (a.x+e.x)/2, (a.y+e.y)/2 - 40*k);
+  } else if (a && b && ui.tool === 'calib'){
+    s += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="#c0392b" stroke-width="2" vector-effect="non-scaling-stroke"/>` + label(`${Math.round(Math.hypot(b.x-a.x, b.y-a.y))} mm`, (a.x+b.x)/2, (a.y+b.y)/2 - 10*k);
+  }
+  if (ui.tool === 'poly' && ui.poly?.length){
+    const ps = ui.poly.map(p => [p.x, p.y]), all = ui.pCur ? [...ps, [ui.pCur.x, ui.pCur.y]] : ps;
+    if (all.length >= 3) s += `<polygon points="${pts(all)}" fill="rgba(47,93,98,.12)"/>` + label(fmt(area(all)) + ' m²', ...centroid(all));
+    s += `<polyline points="${pts(all)}" fill="none" stroke="#2f5d62" stroke-width="1.5" stroke-dasharray="6 4" vector-effect="non-scaling-stroke"/>`;
+    s += `<circle cx="${ps[0][0]}" cy="${ps[0][1]}" r="${6*k}" fill="#fff" stroke="#2f5d62" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+    ps.slice(1).forEach(p => s += `<circle cx="${p[0]}" cy="${p[1]}" r="${3*k}" fill="#2f5d62"/>`);
+  }
   if (a) s += `<circle cx="${a.x}" cy="${a.y}" r="${3*k}" fill="#2f5d62"/>`;
   $('#gDraft').innerHTML = s;
 }
+// 闭合多边形房间
+function closePoly(){
+  let ps = (ui.poly || []).filter((p, i, a) => !i || Math.hypot(p.x - a[i-1].x, p.y - a[i-1].y) > 20).map(p => [p.x, p.y]);
+  if (ps.length > 3 && Math.hypot(ps[0][0] - ps.at(-1)[0], ps[0][1] - ps.at(-1)[1]) <= 20) ps = ps.slice(0, -1);
+  ui.poly = []; ui.pCur = null; renderDraft();
+  if (ps.length < 3 || area(ps) < .5) return toast(tr('多边形至少要 3 个点、面积不小于 0.5 m²', 'A polygon needs at least 3 points and 0.5 m²'));
+  const id = 'r' + Date.now().toString(36) + (_n++);
+  ui.sel = {kind:'room', id};
+  mutate(() => {
+    ensurePlan();
+    const name = tr('房间','Room') + ' ' + (state.plan.rooms.length + 1);
+    state.plan.rooms.push({id, name, poly:ps, mat:'wood', at:centroid(ps)});
+    state.rooms[id] = {name, mat:'wood'};
+  });
+}
 function commitDraw(a, b){
+  if (ui.tool === 'calib') return calibrate(a, b);
+  if (ui.tool === 'swall'){
+    const e = ui.shift ? b : swallEnd(a, b);
+    if (Math.hypot(e.x-a.x, e.y-a.y) < 200) return toast(tr('墙太短了，请拖出至少 200 mm', 'Wall is too short — drag at least 200 mm'));
+    return mutate(() => { ensurePlan(); state.plan.swalls.push([a.x, a.y, e.x, e.y, WALL_T]); });
+  }
   if (ui.tool === 'wall'){
     const {len, rect} = wallRectOf(a, b);
     if (len < 200) return toast(tr('墙太短了，请拖出至少 200 mm', 'Wall is too short — drag at least 200 mm'));
@@ -1181,6 +1347,7 @@ function commitDraw(a, b){
 }
 // 在墙上开洞：把墙切成两段，洞口记为门 / 窗
 function placeOpening(p, type){
+  if (!WALLS.some(w => inRect(p, w, 6/view.s)) && SWALLS.some(w => segDist(p, w) <= w[4]/2 + 6/view.s)) return toast(tr('斜墙暂不支持放门窗', 'Doors and windows on angled walls are not supported yet'));
   const wi = WALLS.findIndex((w, i) => !state.demolished.includes('w'+i) && inRect(p, w, 6/view.s));
   if (wi < 0) return toast(tr('请点击在墙体上', 'Click on a wall'));
   const w = WALLS[wi], hz = (w[2]-w[0]) >= (w[3]-w[1]), lo = hz ? w[0] : w[1], hi = hz ? w[2] : w[3], len = hi - lo;
@@ -1205,6 +1372,7 @@ function eraseAt(p){
   const di = DOORS.findIndex(d => inRect(p, d.rect, pad)); if (di >= 0){ mutate(() => { ensurePlan(); fill(state.plan.doors[di].rect); state.plan.doors.splice(di, 1); }); return toast(tr('已擦除门', 'Door erased')); }
   const si = SLIDES.findIndex(d => inRect(p, d.rect, pad)); if (si >= 0){ mutate(() => { ensurePlan(); fill(state.plan.slides[si].rect); state.plan.slides.splice(si, 1); }); return toast(tr('已擦除推拉门', 'Sliding door erased')); }
   const wi2 = WINS.findIndex(r => inRect(p, r, pad)); if (wi2 >= 0){ mutate(() => { ensurePlan(); fill(state.plan.wins[wi2].slice(0, 4)); state.plan.wins.splice(wi2, 1); }); return toast(tr('已擦除窗', 'Window erased')); }
+  const sw = SWALLS.findIndex(w => segDist(p, w) <= w[4]/2 + pad); if (sw >= 0){ mutate(() => { ensurePlan(); state.plan.swalls.splice(sw, 1); }); return toast(tr('已擦除斜墙', 'Angled wall erased')); }
   const wi = WALLS.findIndex(w => inRect(p, w, pad)); if (wi >= 0){ mutate(() => { ensurePlan(); state.plan.walls.splice(wi, 1); remapDemolished(wi, 0); }); return toast(tr('已擦除墙体', 'Wall erased')); }
   const ri = ROOMS.findIndex(r => inPoly(p, r.poly));
   if (ri >= 0){ const id = ROOMS[ri].id; if (ui.sel?.id === id) ui.sel = null; mutate(() => { ensurePlan(); state.plan.rooms.splice(ri, 1); delete state.rooms[id]; }); return toast(tr('已擦除房间地面', 'Room floor erased')); }
@@ -1217,8 +1385,139 @@ function clearPlan(){
   toast(tr('已清空户型：用「画墙」「画房间」重新设计，可点「撤销」恢复', 'Plan cleared — draw walls and rooms to redesign. Undo to restore'));
 }
 
+/* ======================= 多方案管理 ======================= */
+function switchPlan(id){
+  if (!plans.list.some(p => p.id === id)) return;
+  plans.current = id; savePlans();
+  state = load() || defaultState(); ui.sel = null; undoStack.length = 0; redoStack.length = 0;
+  loadUnderlay(); setTool('select'); renderAll(); fitView(); renderPlanMenu();
+  toast(tr(`已切换到「${curPlan().name}」`, `Switched to "${curPlan().name}"`));
+}
+function createPlan(kind){
+  const base = {blank:tr('空白方案','Blank plan'), sample:tr('示例户型','Sample plan'), copy:curPlan().name + tr(' 副本',' copy')}[kind];
+  const name = prompt(tr('新方案名称', 'Name of the new plan'), base); if (name == null) return;
+  const id = newPlanId();
+  let s;
+  if (kind === 'copy') s = JSON.parse(snap());
+  else { s = defaultState(); if (kind === 'blank'){ s.plan = blankPlan(); s.rooms = {}; s.furniture = []; } }
+  try {
+    localStorage.setItem(planKey(id), JSON.stringify(s));
+    if (kind === 'copy'){ const u = localStorage.getItem(underKey(curPlan().id)); if (u) localStorage.setItem(underKey(id), u); }
+  } catch(e){
+    try { localStorage.removeItem(planKey(id)); localStorage.removeItem(underKey(id)); } catch(e2) {}
+    return toast(tr('浏览器存储空间不足，无法新建方案', 'Not enough browser storage to create a plan'));
+  }
+  plans.list.push({id, name:name.trim() || base, updated:Date.now()});
+  switchPlan(id);
+  if (kind === 'blank') setTool('wall');
+}
+function renamePlan(){
+  const p = curPlan(), name = prompt(tr('重命名方案', 'Rename plan'), p.name);
+  if (name == null || !name.trim()) return;
+  p.name = name.trim(); savePlans(); renderPlanMenu();
+}
+function deletePlan(){
+  if (plans.list.length < 2) return toast(tr('至少要保留一个方案', 'At least one plan must remain'));
+  const p = curPlan();
+  if (!confirm(tr(`确定删除方案「${p.name}」吗？此操作不能撤销。`, `Delete plan "${p.name}"? This cannot be undone.`))) return;
+  try { localStorage.removeItem(planKey(p.id)); localStorage.removeItem(underKey(p.id)); } catch(e) {}
+  plans.list = plans.list.filter(x => x.id !== p.id);
+  switchPlan(plans.list[0].id);
+}
+function renderPlanMenu(){
+  $('#planName').textContent = curPlan().name;
+  const day = t => new Date(t).toLocaleDateString(LANG === 'en' ? 'en' : 'zh-CN', {month:'numeric', day:'numeric'});
+  $('#planPop').innerHTML = `<div class="plan-list">${plans.list.map(p => `<button class="btn ${p.id === plans.current ? 'on' : ''}" data-plan="${p.id}"><div class="pn">${esc(p.name)}</div><small>${day(p.updated)}</small></button>`).join('')}</div><hr>
+    <button class="btn" data-pa="blank">${tr('＋ 新建空白方案', '+ New blank plan')}</button>
+    <button class="btn" data-pa="sample">${tr('＋ 新建示例户型方案', '+ New plan from the sample')}</button>
+    <button class="btn" data-pa="copy">${tr('复制当前方案', 'Duplicate current plan')}</button>
+    <button class="btn" data-pa="rename">${tr('重命名当前方案', 'Rename current plan')}</button>
+    <button class="btn danger" data-pa="delete">${tr('删除当前方案', 'Delete current plan')}</button>`;
+  $('#planPop').querySelectorAll('button').forEach(b => b.onclick = () => {
+    b.closest('details').open = false;
+    if (b.dataset.plan){ if (b.dataset.plan !== plans.current) switchPlan(b.dataset.plan); return; }
+    ({blank:() => createPlan('blank'), sample:() => createPlan('sample'), copy:() => createPlan('copy'), rename:renamePlan, delete:deletePlan})[b.dataset.pa]();
+  });
+}
+
+/* ======================= 户型底图（描图） ======================= */
+let under = null;                             // {src, x, y, w, h, op, show}，按方案单独存储，不进撤销记录
+function loadUnderlay(){ try { under = JSON.parse(localStorage.getItem(underKey(curPlan().id))); } catch(e) { under = null; } renderUnder(); }
+function saveUnderlay(){
+  try { if (under) localStorage.setItem(underKey(curPlan().id), JSON.stringify(under)); else localStorage.removeItem(underKey(curPlan().id)); return true; }
+  catch(e){ toast(tr('底图太大，浏览器存储空间不足，没有保存', 'The underlay is too large for browser storage and was not saved'), 4000); return false; }
+}
+function renderUnder(){
+  const im = $('#underImg'); if (!im) return;
+  if (!under || !under.show){ im.style.display = 'none'; return; }
+  if (im.getAttribute('href') !== under.src) im.setAttribute('href', under.src);
+  im.setAttribute('x', under.x); im.setAttribute('y', under.y); im.setAttribute('width', under.w); im.setAttribute('height', under.h);
+  im.setAttribute('opacity', under.op); im.style.display = '';
+}
+function importUnderlay(file){
+  const url = URL.createObjectURL(file), img = new Image();
+  img.onload = () => {
+    URL.revokeObjectURL(url);
+    // 缩到最长边 2400px 并转成 JPEG，控制存储体积
+    const k = Math.min(1, 2400 / Math.max(img.width, img.height)), cv = document.createElement('canvas');
+    cv.width = Math.round(img.width*k); cv.height = Math.round(img.height*k);
+    const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height); cx.drawImage(img, 0, 0, cv.width, cv.height);
+    const w = 12000, h = Math.round(w * cv.height / cv.width), old = under;
+    under = {src:cv.toDataURL('image/jpeg', .85), x:Math.round(6000 - w/2), y:Math.round(5300 - h/2), w, h, op:.5, show:true};
+    if (!saveUnderlay()){ under = old; renderUnder(); return; }
+    renderUnder(); renderPanel(); fitUnder(); setTool('calib');
+    toast(tr('底图已导入：在图上点一段已知长度的两端，输入实际长度来校准比例', 'Underlay imported — click both ends of a known length and enter its real size to calibrate'), 5000);
+  };
+  img.onerror = () => { URL.revokeObjectURL(url); toast(tr('无法读取这张图片', 'Could not read this image')); };
+  img.src = url;
+}
+function calibrate(a, b){
+  const L = Math.hypot(b.x-a.x, b.y-a.y);
+  if (!under) return setTool('select');
+  if (L < 50) return toast(tr('两点离得太近，请点在已知长度的两端', 'The points are too close — click both ends of a known length'));
+  const v = prompt(tr(`这两点在底图上相距 ${Math.round(L)} mm。\n请输入它们的实际距离（mm）：`, `These points are ${Math.round(L)} mm apart on the underlay.\nEnter the real distance (mm):`), String(Math.round(L)));
+  const real = parseFloat(v); if (!(real > 0)) return;
+  const k = real / L;
+  under.x = Math.round(a.x + (under.x - a.x)*k); under.y = Math.round(a.y + (under.y - a.y)*k); under.w = Math.round(under.w*k); under.h = Math.round(under.h*k);
+  saveUnderlay(); renderUnder(); setTool('select'); renderPanel(); fitUnder();
+  toast(tr('底图比例已校准，可以用「画墙」照着描了', 'Scale calibrated — trace the walls with the Wall tool'), 3000);
+}
+
+/* ======================= 墙体属性 ======================= */
+const WALL_KINDS = [['n','非承重墙','Non-bearing'], ['b','承重墙','Load-bearing'], ['e','外墙','Exterior'], ['low','矮墙','Low wall']];
+function wallPanel(){
+  const w = selWall(), sl = ui.sel.kind === 'swall';
+  const t = sl ? w[4] : Math.min(w[2]-w[0], w[3]-w[1]), ang = sl ? Math.round(Math.atan2(w[3]-w[1], w[2]-w[0])*1800/Math.PI)/10 : 0;
+  return `<section><h3>${sl ? tr('斜墙','Angled wall') : tr('墙体','Wall')}</h3>
+    <div class="form">
+      <label>${tr('长度','Length')} (mm)<input type="number" id="wLen" value="${wallLen(w, sl)}" min="300" step="10"></label>
+      <label>${tr('厚度','Thickness')} (mm)<input type="number" id="wT" value="${t}" min="50" step="10"></label>
+      ${sl ? `<label>${tr('角度','Angle')} (°)<input type="number" id="wAng" value="${ang}" step="15"></label>`
+        : `<label>${tr('类型','Type')}<select id="wKind">${WALL_KINDS.map(([k, z, en]) => `<option value="${k}" ${w[4] === k ? 'selected' : ''}>${tr(z, en)}</option>`).join('')}</select></label>`}
+    </div>
+    <div class="muted" style="margin-top:8px;font-size:11px">${sl ? tr('改长度或角度时起点不动', 'Length and angle changes keep the start point fixed') : tr('改长度时左端 / 上端不动；改厚度时中线不动', 'Length changes keep the left / top end; thickness changes keep the center line')}</div>
+    <div class="actions"><button class="btn danger" id="wDel">${tr('删除墙体','Delete wall')}</button><button class="btn" id="back">${tr('← 返回','← Back')}</button></div></section>`;
+}
+function editWall(fn){ const i = +ui.sel.id.slice(1), sl = ui.sel.kind === 'swall'; mutate(() => { ensurePlan(); fn(sl ? state.plan.swalls[i] : state.plan.walls[i]); }); }
+function bindWallPanel(){
+  const sl = ui.sel.kind === 'swall', num = id => Math.round(+$(id).value);
+  $('#wLen').onchange = () => { const L = num('#wLen'); if (!(L >= 300)) return renderPanel(); editWall(w => {
+    if (sl){ const a = Math.atan2(w[3]-w[1], w[2]-w[0]); w[2] = Math.round(w[0] + Math.cos(a)*L); w[3] = Math.round(w[1] + Math.sin(a)*L); }
+    else if (w[2]-w[0] >= w[3]-w[1]) w[2] = w[0] + L; else w[3] = w[1] + L;
+  }); };
+  $('#wT').onchange = () => { const T = num('#wT'); if (!(T >= 50 && T < 300)) return renderPanel(); editWall(w => {
+    if (sl) w[4] = T;
+    else if (w[2]-w[0] >= w[3]-w[1]){ const c = (w[1]+w[3])/2; w[1] = Math.round(c - T/2); w[3] = w[1] + T; }
+    else { const c = (w[0]+w[2])/2; w[0] = Math.round(c - T/2); w[2] = w[0] + T; }
+  }); };
+  if (sl) $('#wAng').onchange = () => { const a = +$('#wAng').value*Math.PI/180; if (!isFinite(a)) return renderPanel(); editWall(w => { const L = Math.hypot(w[2]-w[0], w[3]-w[1]); w[2] = Math.round(w[0] + Math.cos(a)*L); w[3] = Math.round(w[1] + Math.sin(a)*L); }); };
+  else $('#wKind').onchange = e => editWall(w => w[4] = e.target.value);
+  $('#wDel').onclick = deleteSel;
+  $('#back').onclick = () => select(null);
+}
+
 function setTool(t){
-  ui.tool = t; ui.mA = null; ui.mCur = null; ui.dA = null; ui.dCur = null; renderDraft();
+  ui.tool = t; ui.mA = null; ui.mCur = null; ui.dA = null; ui.dCur = null; ui.poly = []; ui.pCur = null; renderDraft();
   svg.setAttribute('class', 'tool-' + t);
   document.querySelectorAll('#tools .btn').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
   syncModeHint();
@@ -1233,6 +1532,10 @@ function syncModeHint(){
     door:tr('点击墙体放门，点在墙的哪一侧门就朝哪一侧开', 'Click a wall to place a door; it opens toward the side you click'),
     window:tr('点击墙体放窗', 'Click a wall to place a window'),
     erase:tr('点击墙体、门窗或房间地面将其擦除（门窗擦除后补回墙体）', 'Click a wall, opening or room floor to erase it (openings are filled with wall)'),
+    swall:tr('按住拖出斜墙（或依次点两点）· 角度按 15° 吸附，按住 Shift 自由角度 · 可吸附到已有墙端点', 'Drag an angled wall (or click two points) · snaps to 15°, hold Shift for any angle · snaps to wall ends'),
+    poly:tr('逐点点击画出房间轮廓 · 点回起点、双击或回车闭合 · Backspace 删掉上一个点 · Esc 取消', 'Click to add corners · click the first point, double-click or Enter to close · Backspace removes the last point · Esc cancels'),
+    calib:tr('在底图上点一段已知长度的两端（如标注了尺寸的墙），然后输入实际长度', 'Click both ends of a known length on the underlay (e.g. a dimensioned wall), then enter its real length'),
+    movebg:tr('拖动底图，把它对齐到合适位置 · 完成后点「选择」', 'Drag the underlay into place · click Select when done'),
     demolish:tr('点击灰色非承重墙标记拆除，再次点击恢复 · 黑色承重墙不可拆', 'Click a grey non-bearing wall to remove it, click again to restore · black bearing walls cannot be removed')};
   const h = $('#modehint'); h.textContent = hints[ui.tool]; h.classList.toggle('show', !!hints[ui.tool]);
 }
@@ -1248,12 +1551,23 @@ function applyView(){
   $('#sbText').textContent = nice >= 1000 ? `${nice/1000} m` : `${nice} mm`;
   renderSel(); renderMeasure();
 }
-function fitView(){
+// 自定义户型按内容（墙体、房间、底图）适应窗口，示例户型沿用固定范围
+function contentBounds(){
+  if (!state.plan) return BOUNDS;
+  const pts = [...[...WALLS, ...SWALLS].flatMap(w => [[w[0], w[1]], [w[2], w[3]]]), ...ROOMS.flatMap(r => r.poly)];
+  if (under?.show) pts.push([under.x, under.y], [under.x + under.w, under.y + under.h]);
+  if (!pts.length) return BOUNDS;
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), m = 1800, x0 = Math.min(...xs) - m, y0 = Math.min(...ys) - m;
+  return {x:x0, y:y0, w:Math.max(4000, Math.max(...xs) + m - x0), h:Math.max(4000, Math.max(...ys) + m - y0)};
+}
+function fitBox(B){
   const W = svg.clientWidth, H = svg.clientHeight;
-  view.s = Math.min(W/BOUNDS.w, H/BOUNDS.h);
-  view.x0 = BOUNDS.x - (W/view.s - BOUNDS.w)/2; view.y0 = BOUNDS.y - (H/view.s - BOUNDS.h)/2;
+  view.s = Math.min(W/B.w, H/B.h);
+  view.x0 = B.x - (W/view.s - B.w)/2; view.y0 = B.y - (H/view.s - B.h)/2;
   applyView();
 }
+function fitView(){ fitBox(contentBounds()); }
+function fitUnder(){ if (under) fitBox({x:under.x - under.w*.05, y:under.y - under.h*.05, w:under.w*1.1, h:under.h*1.1}); }
 function zoomAt(ns, mx, my){
   ns = Math.max(.012, Math.min(2, ns));
   const px = view.x0 + mx/view.s, py = view.y0 + my/view.s;
@@ -1310,13 +1624,14 @@ function endDrag(cancel){
     }
     renderMeasure(); return;                   // 没拖动：保留起点，等第二次点击
   }
+  if (d.kind === 'bg'){ saveUnderlay(); return; }
   if (d.kind === 'draw'){
     if (cancel){ ui.dA = ui.dCur = null; renderDraft(); return; }
     if (d.moved && ui.dA && ui.dCur){ const a = ui.dA, b = ui.dCur; ui.dA = ui.dCur = null; commitDraw(a, b); }
     renderDraft(); return;                     // 没拖动：保留起点，等第二次点击
   }
   if (d.kind === 'pan'){
-    if (!cancel && !d.moved && ui.tool === 'select') select(d.room ? {kind:'room', id:d.room} : null);
+    if (!cancel && !d.moved && ui.tool === 'select') select(d.wall || (d.room ? {kind:'room', id:d.room} : null));
     return;
   }
   if (d.moved){ commit(d.before); renderAll(); }
@@ -1324,12 +1639,12 @@ function endDrag(cancel){
 
 svg.addEventListener('pointerdown', e => {
   if (e.button === 1 || e.button === 2) return;
-  closeDrawers(); $('details.menu').open = false;
+  closeDrawers(); document.querySelectorAll('details.menu').forEach(m => m.open = false);
   if (e.pointerType !== 'mouse'){
     touches.set(e.pointerId, {x:e.clientX, y:e.clientY});
     svg.setPointerCapture(e.pointerId);
     if (touches.size >= 2){                    // 第二根手指落下：取消单指操作，进入双指缩放 / 平移
-      endDrag(drag?.kind === 'measure' || drag?.kind === 'pan');
+      endDrag(['measure', 'pan', 'draw', 'bg'].includes(drag?.kind));
       const {d, c} = pinchInfo();
       pinch = {d, c, s:view.s, px:view.x0 + c[0]/view.s, py:view.y0 + c[1]/view.s};
       return;
@@ -1343,8 +1658,16 @@ svg.addEventListener('pointerdown', e => {
     else { const a = ui.mA; ui.mA = null; ui.mCur = null; if (Math.hypot(q.x-a.x, q.y-a.y) > 20) mutate(() => state.measures.push({a, b:q})); }
     renderMeasure(); return;
   }
-  if (ui.tool === 'wall' || ui.tool === 'room'){
-    const q = snapDraw(p);
+  if (ui.tool === 'movebg'){ if (under){ drag = {kind:'bg', sx:e.clientX, sy:e.clientY, ux:under.x, uy:under.y}; svg.setPointerCapture(e.pointerId); } return; }
+  if (ui.tool === 'poly'){
+    const q = snapDraw(p), now = performance.now(), near = (u, v) => Math.hypot(u.x - v.x, u.y - v.y) < 10/view.s;
+    const first = ui.poly[0], last = ui.poly.at(-1);
+    if (first && ui.poly.length >= 3 && near(q, first)){ closePoly(); return; }          // 点回起点闭合
+    if (last && ui.poly.length >= 3 && now - (ui.pT || 0) < 350 && near(q, last)){ closePoly(); return; }   // 双击闭合
+    ui.poly.push(q); ui.pT = now; ui.pCur = q; renderDraft(); return;
+  }
+  if (['wall', 'room', 'swall', 'calib'].includes(ui.tool)){
+    ui.shift = e.shiftKey; const q = snapDraw(p);
     if (!ui.dA){ ui.dA = q; ui.dCur = q; drag = {kind:'draw', sx:e.clientX, sy:e.clientY, moved:false}; svg.setPointerCapture(e.pointerId); }
     else { const a = ui.dA; ui.dA = ui.dCur = null; commitDraw(a, q); }
     renderDraft(); return;
@@ -1361,8 +1684,9 @@ svg.addEventListener('pointerdown', e => {
     if (ui.sel?.id !== f.id) select({kind:'furn', id:f.id});
     drag = {kind:'move', id:f.id, sx:e.clientX, sy:e.clientY, ox:p.x-f.cx, oy:p.y-f.cy, before:snap(), moved:false};
   } else {
-    const room = t.closest('[data-room]');
-    drag = {kind:'pan', sx:e.clientX, sy:e.clientY, x0:view.x0, y0:view.y0, room:room && room.dataset.room, moved:false};
+    const room = t.closest('[data-room]'), wl = ui.tool === 'select' && t.closest('[data-wall],[data-swall]');
+    const wsel = wl ? (wl.dataset.wall ? {kind:'wall', id:wl.dataset.wall} : {kind:'swall', id:wl.dataset.swall}) : null;
+    drag = {kind:'pan', sx:e.clientX, sy:e.clientY, x0:view.x0, y0:view.y0, room:room && room.dataset.room, wall:wsel, moved:false};
   }
   svg.setPointerCapture(e.pointerId);
 });
@@ -1381,13 +1705,18 @@ svg.addEventListener('pointermove', e => {
     const room = e.target.closest && e.target.closest('[data-room]');
     $('#hover').innerHTML = room ? `<b>${esc(state.rooms[room.dataset.room].name)}</b> ${fmt(area(ROOMS.find(r=>r.id===room.dataset.room).poly))} m²` : '';
     if (ui.tool === 'measure' && ui.mA){ ui.mCur = snapPoint(p, e.shiftKey); renderMeasure(); }
-    if (ui.dA && (ui.tool === 'wall' || ui.tool === 'room')){ ui.dCur = snapDraw(p); renderDraft(); }
+    if (ui.dA && ['wall', 'room', 'swall', 'calib'].includes(ui.tool)){ ui.shift = e.shiftKey; ui.dCur = snapDraw(p); renderDraft(); }
+    if (ui.tool === 'poly' && ui.poly.length){ ui.pCur = snapDraw(p); renderDraft(); }
     return;
   }
   const far = Math.hypot(e.clientX-drag.sx, e.clientY-drag.sy) >= TAP;
+  if (drag.kind === 'bg'){
+    if (!under) return;
+    under.x = Math.round(drag.ux + (e.clientX - drag.sx)/view.s); under.y = Math.round(drag.uy + (e.clientY - drag.sy)/view.s); renderUnder(); return;
+  }
   if (drag.kind === 'draw'){
     if (far) drag.moved = true;
-    ui.dCur = snapDraw(p); renderDraft(); return;
+    ui.shift = e.shiftKey; ui.dCur = snapDraw(p); renderDraft(); return;
   }
   if (drag.kind === 'measure'){
     if (far) drag.moved = true;
@@ -1448,7 +1777,7 @@ document.addEventListener('keydown', e => {
   if (k === '[' || k === ']'){ drawer(k === '[' ? 'lib' : 'panel'); return; }
   if (k === 'f' && e.shiftKey){ toggleFullscreen(); return; }
   if (k === 't') setView(is3D() ? '2d' : '3d');
-  else if (is3D() && ['v','m','x','w','g','d','n','e','f','+','=','-'].includes(k)) return;
+  else if (is3D() && ['v','m','x','w','g','d','n','e','l','p','f','+','=','-','enter'].includes(k)) return;
   else if (k === 'v') setTool('select');
   else if (k === 'm') setTool('measure');
   else if (k === 'x') setTool('demolish');
@@ -1457,10 +1786,14 @@ document.addEventListener('keydown', e => {
   else if (k === 'd') setTool('door');
   else if (k === 'n') setTool('window');
   else if (k === 'e') setTool('erase');
+  else if (k === 'l') setTool('swall');
+  else if (k === 'p') setTool('poly');
+  else if (k === 'enter' && ui.tool === 'poly'){ e.preventDefault(); closePoly(); }
+  else if ((k === 'delete' || k === 'backspace') && ui.tool === 'poly' && ui.poly.length){ e.preventDefault(); ui.poly.pop(); renderDraft(); }
   else if (k === 'f') fitView();
   else if (k === 'r') rotateSel(e.shiftKey ? -90 : 90);
   else if (k === 'delete' || k === 'backspace'){ e.preventDefault(); deleteSel(); }
-  else if (k === 'escape'){ if (ui.dA){ ui.dA = ui.dCur = null; renderDraft(); } else if (ui.mA){ ui.mA = null; renderMeasure(); } else { if (ui.tool !== 'select') setTool('select'); select(null); } }
+  else if (k === 'escape'){ if (ui.poly.length){ ui.poly = []; ui.pCur = null; renderDraft(); } else if (ui.dA){ ui.dA = ui.dCur = null; renderDraft(); } else if (ui.mA){ ui.mA = null; renderMeasure(); } else { if (ui.tool !== 'select') setTool('select'); select(null); } }
   else if (k.startsWith('arrow') && ui.sel?.kind === 'furn'){
     e.preventDefault(); const st = e.shiftKey ? 100 : 10;
     mutate(() => { const f = getF(ui.sel.id); if (k==='arrowleft') f.cx -= st; if (k==='arrowright') f.cx += st; if (k==='arrowup') f.cy -= st; if (k==='arrowdown') f.cy += st; });
@@ -1539,8 +1872,8 @@ addEventListener('pointercancel', e => endLibDrag(e, false));
 function download(name, blob){ const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
 function exportPNG(){
   if (is3D()) return window.View3D.shot();
-  const clone = svg.cloneNode(true), W = 3200, H = Math.round(W*BOUNDS.h/BOUNDS.w);
-  clone.setAttribute('viewBox', `${BOUNDS.x} ${BOUNDS.y} ${BOUNDS.w} ${BOUNDS.h}`);
+  const B = contentBounds(), clone = svg.cloneNode(true), W = 3200, H = Math.round(W*B.h/B.w);
+  clone.setAttribute('viewBox', `${B.x} ${B.y} ${B.w} ${B.h}`);
   clone.setAttribute('width', W); clone.setAttribute('height', H);
   clone.querySelector('#gSel').innerHTML = '';
   clone.querySelector('#gGrid').innerHTML = `<rect x="-20000" y="-20000" width="55000" height="55000" fill="${ui.layers.grid?'url(#grid)':'#f7f4ee'}"/>`;
@@ -1558,7 +1891,7 @@ function exportPNG(){
 
 /* ======================= 杂项 ======================= */
 let toastT;
-function toast(msg){ const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 1800); }
+function toast(msg, ms = 1800){ const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms); }
 
 /* ======================= 2D / 3D 切换 ======================= */
 let viewMode = '2d', switching = false;
@@ -1618,11 +1951,11 @@ if (navigator.standalone || matchMedia('(display-mode: standalone)').matches) $(
 $('#tgLib').onclick = () => drawer('lib');
 $('#tgPanel').onclick = () => drawer('panel');
 // 触屏上点菜单以外的地方收起「文件」菜单
-document.addEventListener('pointerdown', e => { const m = $('details.menu'); if (m.open && !m.contains(e.target)) m.open = false; });
+document.addEventListener('pointerdown', e => document.querySelectorAll('details.menu').forEach(m => { if (m.open && !m.contains(e.target)) m.open = false; }));
 matchMedia('(max-width:1100px)').addEventListener('change', () => drawer(null));
 drawer(null);                                  // 恢复上次的面板收起状态
 $('#exportPng').onclick = exportPNG;
-$('#exportJson').onclick = () => download(tr('户型装修方案', 'floor-plan-design') + '.json', new Blob([JSON.stringify(state, null, 2)], {type:'application/json'}));
+$('#exportJson').onclick = () => download(curPlan().name + '.json', new Blob([JSON.stringify(state, null, 2)], {type:'application/json'}));
 $('#importJson').onclick = () => $('#fileIn').click();
 $('#fileIn').onchange = e => {
   const file = e.target.files[0]; if (!file) return;
@@ -1632,7 +1965,7 @@ $('#fileIn').onchange = e => {
   });
   e.target.value = '';
 };
-$('#clearPlan').onclick = () => { $('details.menu').open = false; clearPlan(); };
+$('#clearPlan').onclick = () => { $('#clearPlan').closest('details').open = false; clearPlan(); };
 $('#reset').onclick = () => { if (confirm(tr('恢复为默认设计方案？（可撤销）', 'Reset to the default design? (undoable)'))){ const b = snap(); state = defaultState(); ui.sel = null; commit(b); renderAll(); } };
 // 横竖屏切换、表头换行等都会改变画布尺寸；尺寸从 0 恢复（如首次布局）时重新适应窗口
 // 其余尺寸变化（收起 / 展开面板等）保持画面中心不动
@@ -1646,14 +1979,17 @@ new ResizeObserver(() => {
 
 function setLang(l){
   LANG = l; try { localStorage.setItem(LANG_KEY, l); } catch(e) {}
-  applyStaticLang(); syncFullscreen(); syncModeHint(); syncPaneBtns();
+  applyStaticLang(); syncFullscreen(); syncModeHint(); syncPaneBtns(); renderPlanMenu();
   buildLib(); renderOpenings(); renderAll();
   $('#tip').textContent = TIPS()[viewMode];
   window.View3D?.relang();
 }
 $('#langSel').onclick = e => { const l = e.target.closest('[data-lang]')?.dataset.lang; if (l && l !== LANG) setLang(l); };
 
-applyStaticLang(); syncFullscreen();
+applyStaticLang(); syncFullscreen(); loadUnderlay(); renderPlanMenu();
+$('.planmenu').addEventListener('toggle', e => { if (e.target.open) renderPlanMenu(); });
+$('#importBg').onclick = () => $('#bgIn').click();
+$('#bgIn').onchange = e => { const f = e.target.files[0]; if (f) importUnderlay(f); e.target.value = ''; };
 buildDefs(); buildLib(); renderOpenings(); renderDims();
 $('#tip').textContent = TIPS()['2d'];
 fitView(); renderAll();
@@ -1681,7 +2017,7 @@ const opt = {cut:2.8, furn:true, labels:true, night:false, hour:10, mode:'orbit'
 
 let inited = false, active = false, raf = 0, anim = null, fly = null;
 let renderer, labelRenderer, scene, camera, orbit, walkCtl, hemi, sun, ground, glassMat, wallMat, capMat, frameMat;
-let archFloor, archUp, furnG, labelG, lampG, colliders = [], selKey = null, selHelper = null;
+let archFloor, archUp, furnG, labelG, lampG, colliders = [], segColliders = [], selKey = null, selHelper = null;
 let sigArch = '', sigFurn = '', sigLabels = '', grow = 1, furnGrow = 1;
 // 按需渲染：画面有变化才重绘；阴影只在场景或日照变化时重算
 let dirty = true;
@@ -2513,7 +2849,7 @@ const edgeMat = new THREE.LineBasicMaterial({color:0x6f675b}), skirtMat = new TH
 function shapeOf(poly, flip){ const s = new THREE.Shape(); poly.forEach(([x, y], i) => s[i ? 'lineTo' : 'moveTo'](wx(x), flip ? wz(y) : -wz(y))); return s; }
 
 function buildArch(){
-  clearGroup(archFloor); clearGroup(archUp); lampG.clear(); doors.length = 0; colliders = [];
+  clearGroup(archFloor); clearGroup(archUp); lampG.clear(); doors.length = 0; colliders = []; segColliders = [];
   const top = opt.cut;
   ROOMS.forEach(r => {
     const m = floorMat(state.rooms[r.id].mat), bay = r.counted === false;
@@ -2536,6 +2872,15 @@ function buildArch(){
     if (state.demolished.includes('w'+i)) return;
     wallBox(w, 0, w[4] === 'low' ? Math.min(1, top) : top);
     colliders.push([wx(w[0]), wz(w[1]), wx(w[2]), wz(w[3])]);
+  });
+  // 斜墙：沿墙方向旋转的盒子，漫游碰撞按线段计算
+  SWALLS.forEach(([ax, ay, bx, by, t]) => {
+    const L = M(Math.hypot(bx-ax, by-ay)); if (L < .01 || top <= .001) return;
+    const o = new THREE.Mesh(new THREE.BoxGeometry(L, top, M(t)), [wallMat, wallMat, capMat, wallMat, wallMat, wallMat]);
+    o.position.set(wx((ax+bx)/2), top/2, wz((ay+by)/2)); o.rotation.y = -Math.atan2(by-ay, bx-ax); o.castShadow = o.receiveShadow = true; archUp.add(o);
+    const ln = new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry), edgeMat); ln.position.copy(o.position); ln.rotation.copy(o.rotation);
+    ln.userData.walkOnly = true; ln.visible = opt.mode === 'walk'; archUp.add(ln);
+    segColliders.push([wx(ax), wz(ay), wx(bx), wz(by), M(t)/2]);
   });
   // 门洞、飘窗洞口上方过梁
   [...DOORS.map(d => [d.rect, 2.1]), ...SLIDES.map(s => [s.rect, s.v ? 2.4 : 2.1]), ...LINTELS]
@@ -2651,8 +2996,13 @@ function isoFrom(P){
   const d = THREE.MathUtils.clamp(P.p.y, 5, 30), dir = new THREE.Vector3(.3, .82, .49).normalize();
   return pose(P.t.clone(), P.t.clone().addScaledVector(dir, d));
 }
-const isoWhole = () => pose(new THREE.Vector3(0, 0, 0), new THREE.Vector3(5.5, 15.5, 10));
-const topWhole = () => pose(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 19, 1e-4));
+// 全屋视角对准当前户型中心，并按户型大小调整镜头距离（示例户型与原来一致）
+function wholeFrame(){
+  const B = contentBounds(), k = Math.max(.35, Math.min(2.5, Math.max(B.w/BOUNDS.w, B.h/BOUNDS.h)));
+  return {c:new THREE.Vector3(wx(B.x + B.w/2), 0, wz(B.y + B.h/2)), k};
+}
+const isoWhole = () => { const {c, k} = wholeFrame(); return pose(c, c.clone().add(new THREE.Vector3(5.5, 15.5, 10).multiplyScalar(k))); };
+const topWhole = () => { const {c, k} = wholeFrame(); return pose(c, c.clone().add(new THREE.Vector3(0, 19*k, 1e-4))); };
 const curPose = () => pose(orbit.target.clone(), camera.position.clone());
 // 以目标点为中心做球坐标插值：镜头沿弧线倾斜环绕，而不是直线穿越
 function camTween(A, B, e){
@@ -2802,7 +3152,9 @@ function setMode(m){
     window.select(null);
     if (opt.cut < H){ opt.cut = H; syncCutBtns(); sync(); }
     orbit.enabled = false; fly = null;
-    camera.position.set(wx(4200), 1.6, wz(8755)); camera.lookAt(wx(7000), 1.5, wz(8755));   // 入户门外
+    const big = state.plan && ROOMS.filter(r => r.counted !== false).sort((a, b) => area(b.poly) - area(a.poly))[0];
+    if (big){ const [x, y] = big.at || centroid(big.poly); camera.position.set(wx(x), 1.6, wz(y)); camera.lookAt(wx(x) + 1, 1.5, wz(y)); }   // 自定义户型：站在最大房间中央
+    else { camera.position.set(wx(4200), 1.6, wz(8755)); camera.lookAt(wx(7000), 1.5, wz(8755)); }   // 入户门外
     $('#walkOverlay').style.display = 'flex';
     syncHint3d();
   } else {
@@ -2816,6 +3168,10 @@ function setMode(m){
 }
 function blocked(x, z, r = .22){
   for (const [x0, z0, x1, z1] of colliders) if (x > x0 - r && x < x1 + r && z > z0 - r && z < z1 + r) return true;
+  for (const [ax, az, bx, bz, h] of segColliders){
+    const dx = bx-ax, dz = bz-az, L2 = dx*dx + dz*dz, t = L2 ? clamp01(((x-ax)*dx + (z-az)*dz)/L2) : 0;
+    if (Math.hypot(x - (ax + t*dx), z - (az + t*dz)) < r + h) return true;
+  }
   for (const d of doors){
     const a = d.pivot.rotation.y, px = d.pivot.position.x, pz = d.pivot.position.z, ex = px + Math.cos(a)*.9, ez = pz - Math.sin(a)*.9;
     const t = clamp01(((x-px)*(ex-px) + (z-pz)*(ez-pz)) / ((ex-px)**2 + (ez-pz)**2));

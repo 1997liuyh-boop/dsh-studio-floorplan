@@ -13,6 +13,11 @@
 
 - Edit rooms, walls, windows, doors and furniture in the 2D plan.
 - "File → Clear floor plan" gives a blank canvas; redesign from scratch with the Wall, Room, Door, Window and Erase tools. "Reset to default" restores the sample plan, and everything is undoable.
+- Angled walls (snapping to 15°) and polygon rooms (click corners, click the first point to close), supported in 3D and walk-mode collision.
+- Automatic axis dimension chains for custom plans; select a wall to edit its length, thickness, type or angle, and set the width / depth of rectangular rooms.
+- Multiple plans: click the title to switch, create blank / sample plans, duplicate, rename or delete; each plan is stored separately.
+- Import a floor plan image as an underlay to trace: calibrate with two points and a real length, adjust opacity, move or hide it.
+- The 3D scene merges static meshes, updates shadows on demand and stops redrawing when idle, so it orbits smoothly on integrated GPUs.
 - Measure spaces, estimate floor-material cost and inspect the result in 3D bird's-eye or first-person view.
 - Save plans in isolated local storage and export or import JSON backups and PNG images.
 - Bundle Three.js locally, so the published page does not require a CDN or a separate service.
