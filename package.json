@@ -1,6 +1,6 @@
 {
   "name": "dsh-studio-floorplan",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "户型装修设计：2D 家具布置、墙体拆改、3D 漫游与装修估价",
   "type": "module",
   "license": "MIT",
@@ -35,10 +35,11 @@
       ]
     },
     "compatibility": {
-      "dsh": "0.2.2-rc.1",
+      "dsh": "0.3.0-rc.3",
       "dshReleases": {
         "0.2.1-rc.2": "experimental",
-        "0.2.2-rc.1": "experimental"
+        "0.2.2-rc.1": "experimental",
+        "0.3.0-rc.3": "experimental"
       }
     }
   },
@@ -59,7 +60,7 @@
     "url": "https://github.com/1997liuyh-boop/dsh-studio-floorplan.git"
   },
   "engines": {
-    "dsh": "0.2.1-rc.2 || >=0.2.2-rc.1 <0.2.2"
+    "dsh": "0.2.1-rc.2 || >=0.2.2-rc.1 <0.2.2 || >=0.3.0-rc.3 <0.3.1"
   },
   "homepage": "https://github.com/1997liuyh-boop/dsh-studio-floorplan#readme",
   "bugs": {
